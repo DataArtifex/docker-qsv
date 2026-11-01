@@ -66,7 +66,8 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 # --- Stage 2: Minimal Published Image ---
 FROM alpine:3.21
 
-LABEL maintainer="Data Artifex <support@dartfx.com>"
+LABEL maintainer="Data Artifex <support@dataartifex.org>"
+LABEL org.opencontainers.image.authors="Data Artifex <support@dataartifex.org>"
 LABEL description="Full-featured, multi-architecture distribution of the QSV tabular data-wrangling toolkit"
 
 RUN apk add --no-cache ca-certificates libstdc++ tzdata
