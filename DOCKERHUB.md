@@ -4,24 +4,65 @@
 [![Docker Pulls](https://img.shields.io/docker/pulls/dartfx/qsv?logo=docker)](https://hub.docker.com/r/dartfx/qsv)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
-High-performance, multi-architecture (`linux/amd64` and `linux/arm64`) Docker distribution of [QSV](https://github.com/dathere/qsv), the blazing-fast tabular data-wrangling toolkit, bundling the **100% full feature set**.
+High-performance, multi-architecture (`linux/amd64` and `linux/arm64`) Docker distribution of [QSV](https://github.com/dathere/qsv), the blazing-fast tabular data-wrangling toolkit.
 
 ---
 
-## Why this image exists
+## Why This Image Exists
 
-Official prebuilt binaries for Linux distributed on GitHub omit major computational commands on ARM64 and Musl targets (Polars SQL engine, Luau embedded scripting, format conversions, geocoding, etc.).
+Upstream QSV distributes official pre-compiled binaries on GitHub Releases (`qsv-*-unknown-linux-gnu.zip` and `musl`). However, on Linux—particularly for **`aarch64` (ARM64)** and **statically linked `musl`** targets—the prebuilt releases omit or disable major computational commands:
 
-`dartfx/qsv` compiles QSV from source with static linking, providing all 78 non-GUI commands across both `amd64` and `arm64`:
+1. **Cross-Compilation & CI Constraints**: Heavy native C/C++ extensions (such as the Polars vectorized engine, Apache Arrow, Luau JIT compilation, and ReadStat) are resource-intensive to cross-compile across multiple target triples in standard CI runners, often leading to timeouts or Out-Of-Memory errors on ARM64 and Musl.
+2. **Glibc & Shared-Library Portability**: Distributing fully featured dynamic binaries across varying Linux distributions (Debian, Alpine, RHEL, Amazon Linux) frequently causes `glibc` version mismatches and missing shared libraries.
 
-| Category | Commands Included |
-| :--- | :--- |
-| **Polars SQL Engine** | `sqlp`, `joinp`, `pivotp`, `scoresql` |
-| **Embedded Scripting** | `luau` |
-| **Format Conversions** | `to` (Parquet, XLSX, SQLite, ODS), `readstat`, `writestat` (SAS, SPSS, Stata) |
-| **Geocoding & Spatial** | `geocode`, `geoconvert` |
-| **Data Profiling & Viz**| `profile`, `viz`, `synthesize`, `sniff` |
-| **Streaming Operations** | `count`, `dedup`, `search`, `slice`, `sort`, `validate`, `stats`, and 60+ more |
+As a result, prebuilt Linux binaries on GitHub often lack crucial commands such as `sqlp` (Polars SQL), `joinp`, `luau` (embedded scripting), `to` (Parquet/XLSX conversion), `readstat`, or `geocode`.
+
+### The `dartfx/qsv` Solution
+
+`dartfx/qsv` bridges this gap by compiling QSV from source in a dedicated multi-platform BuildKit environment with static Musl linking and native JIT cache resolution (`-C link-arg=-lgcc`).
+
+* **Statically Linked Binary**: Completely self-contained with zero dynamic library dependencies. Runs on any Linux distribution (Alpine, Debian, Ubuntu, CentOS, Amazon Linux) or directly inside a scratch container.
+* **All 78 Headless/Server Commands**: Provides full analytical, SQL, scripting, and conversion power across both **AMD64** (x86_64) and **ARM64** (Apple Silicon, AWS Graviton).
+
+---
+
+## Feature Matrix: Included vs. Excluded Features
+
+### 1. Included Features
+
+`dartfx/qsv` enables all high-performance analytical, transformation, and server features:
+
+| Feature Flag | Commands / Capabilities | Description & Purpose |
+| :--- | :--- | :--- |
+| **`polars`** | `sqlp`, `joinp`, `pivotp`, `scoresql` | Vectorized SQL queries, fast joins, and pivots powered by the Polars engine. |
+| **`luau`** | `luau` | Embedded Luau (fast Lua dialect with JIT) scripting for complex column transformations. |
+| **`to`** | `to` | High-speed conversion between CSV and Parquet, Excel (XLSX), ODS, and SQLite. |
+| **`readstat`** | `readstat`, `writestat` | Native parsing and conversion of SPSS (`.sav`), SAS (`.sas7bdat`), and Stata (`.dta`) data files. |
+| **`geocode`** | `geocode`, `geoconvert` | High-speed local reverse and forward geocoding using indexed GeoNames databases. |
+| **`apply`** | `apply` | Advanced column transforms: NLP, sentiment analysis, string cleaners, regex patterns, and censors. |
+| **`fetch`** | `fetch` | Concurrent HTTP REST API queries and URL parameter lookups per row. |
+| **`foreach`** | `foreach` | Parallel execution of external commands and pipelines for each record in a dataset. |
+| **`profile`** | `profile` | DCAT-US v3 / Croissant schema metadata profiling with MiniJinja templating. |
+| **`synthesize`**| `synthesize` | Synthetic mock data generator backed by the `fake` crate. |
+| **`viz`** | `viz` | Interactive HTML Plotly charts, histograms, scatter plots, and auto-dashboards (`viz smart`). |
+| **`get`** | `get`, `dc:` prefix | Managed disk-cached downloads with HTTP ETag revalidation and fast streaming slices. |
+| **`mcp`** | Model Context Protocol | Exposes QSV data tools to LLMs via the Anthropic Model Context Protocol. |
+| **`feature_capable`** | Core engine | Always-compiled commands, decompression (`.gz`, `.zst`, `.sz`, `.zip`), and formatting helpers. |
+
+---
+
+### 2. Excluded Features & Rationale
+
+Certain upstream features are intentionally excluded to optimize the image for headless container environments and minimize attack surface:
+
+| Feature Flag | Excluded Commands / Crates | Why Excluded from Docker |
+| :--- | :--- | :--- |
+| **`ui`, `prompt`, `clipboard`, `lens`** | `rfd`, `arboard`, `csvlens` | **Requires Desktop GUI / Windowing Subsystems.** These crates rely on native OS file pickers (`rfd` for macOS Cocoa/Win32/GTK) or X11/Wayland clipboard access (`arboard`), which do not exist inside headless Linux containers. |
+| **`viz_static`** | Headless Chrome export (`plotly_static`) | **Requires Full Chromium Browser.** `viz_static` requires downloading and running `chromedriver` + Google Chrome/Chromium to export charts as PNG/PDF. Bundling a full browser would bloat the image by hundreds of megabytes. Interactive HTML output via `viz` is included instead. |
+| **`self_update`** | `qsv --update` | **Violates Container Immutability.** In containerized architecture, updating binary files at runtime is an anti-pattern. Image updates are delivered by pulling a fresh Docker tag (`docker pull`). |
+| **`magika`** | `sniff --magika` | **Heavy C++ / ML Runtime Dependencies.** Google's Magika file-type detector pulls the ONNX Runtime (`ort`), which introduces heavy dynamic library linking issues with static Musl builds. |
+| **`get_cloud`** | S3 / GCS / Azure streaming | **Kept Optional for Minimal Footprint.** Embedding the full AWS, GCP, and Azure SDK runtimes (`object_store`) substantially increases the binary size. For cloud storage, standard volume mounts or cloud CLIs are recommended. |
+| **`geoconnex` & `python`** | `pyshacl`, `pyo3` | **Requires Python Virtual Environments.** Requiring Python within the minimal static binary breaks the zero-dependency design. (For Python-enabled workflows, use [`dartfx/base`](https://hub.docker.com/r/dartfx/base)). |
 
 ---
 
@@ -40,6 +81,9 @@ docker run --rm -v $(pwd):/data dartfx/qsv sqlp input.csv "SELECT * FROM _t_1 WH
 
 # Convert CSV to Parquet
 docker run --rm -v $(pwd):/data dartfx/qsv to parquet input.csv -o output.parquet
+
+# Generate an interactive data dashboard
+docker run --rm -v $(pwd):/data dartfx/qsv viz smart input.csv --output report.html
 ```
 
 ### 2. Multi-Stage Dockerfile Dependency
@@ -59,8 +103,8 @@ ENTRYPOINT ["/usr/local/bin/qsv"]
 
 ## Multi-Architecture Support
 
-* `linux/amd64`
-* `linux/arm64` (Apple Silicon M-series, AWS Graviton, etc.)
+* `linux/amd64` (x86_64)
+* `linux/arm64` (Apple Silicon M-series, AWS Graviton)
 
 ---
 
