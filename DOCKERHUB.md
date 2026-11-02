@@ -10,25 +10,54 @@ High-performance, multi-architecture (`linux/amd64` and `linux/arm64`) Docker di
 
 ## Why This Image Exists
 
-Upstream QSV distributes official pre-compiled binaries on GitHub Releases (`qsv-*-unknown-linux-gnu.zip` and `musl`). However, on Linux—particularly for **`aarch64` (ARM64)** and **statically linked `musl`** targets—the prebuilt releases omit or disable major computational commands:
+Upstream QSV distributes official precompiled binaries on GitHub Releases (`qsv-*-unknown-linux-gnu.zip` and `musl.zip`). However, users running Linux—especially on **64-bit ARM (`aarch64` / ARM64)** or environments requiring **statically linked `musl`** binaries (such as Alpine Linux, containerized pipelines, or minimal root filesystems)—quickly discover that the official Linux binaries have a significantly reduced feature set.
 
-1. **Cross-Compilation & CI Constraints**: Heavy native C/C++ extensions (such as the Polars vectorized engine, Apache Arrow, Luau JIT compilation, and ReadStat) are resource-intensive to cross-compile across multiple target triples in standard CI runners, often leading to timeouts or Out-Of-Memory errors on ARM64 and Musl.
-2. **Glibc & Shared-Library Portability**: Distributing fully featured dynamic binaries across varying Linux distributions (Debian, Alpine, RHEL, Amazon Linux) frequently causes `glibc` version mismatches and missing shared libraries.
+The official prebuilt binaries for `aarch64-unknown-linux-musl`, `x86_64-unknown-linux-musl`, and `aarch64-unknown-linux-gnu` intentionally omit major computational commands:
+* **`sqlp` & `joinp`** (Vectorized SQL queries and joins powered by Polars)
+* **`luau`** (High-speed embedded scripting engine)
+* **`to`** (High-speed conversion to Parquet, Excel XLSX, ODS, and SQLite)
+* **`readstat`** (Native parsing of SPSS, SAS, and Stata files)
+* **`geocode` & `geoconvert`** (Forward and reverse geocoding)
+* **`viz`** (Plotly data visualization and auto-dashboards)
 
-As a result, prebuilt Linux binaries on GitHub often lack crucial commands such as `sqlp` (Polars SQL), `joinp`, `luau` (embedded scripting), `to` (Parquet/XLSX conversion), `readstat`, or `geocode`.
+### Why Official Linux Prebuilts Omit These Features
+
+The upstream omission of these features is not a design preference, but a technical compromise dictated by CI/CD cross-compilation infrastructure:
+
+1. **Luau JIT Cache Invalidation on ARM64 Musl (`__clear_cache`)**:
+   - The Luau JIT compiler dynamically emits machine instructions directly into memory and must invalidate the CPU instruction cache via `__clear_cache`.
+   - On GNU/glibc systems, `__clear_cache` is provided by the C runtime. On Musl libc on ARM64, `__clear_cache` is supplied by `libgcc`, not Musl.
+   - Without injecting custom low-level linker flags (`-C link-arg=-lgcc`), compiling Luau with Musl on ARM64 fails during link time with unresolved symbol errors. In GitHub Actions automated multi-target matrices, this causes build failures, leading upstream to disable `luau` on Linux Musl targets.
+
+2. **Polars & Arrow Memory Exhaustion in GitHub Actions**:
+   - The Polars vectorized query engine (`polars-core`, `polars-sql`, `polars-arrow`) is heavily templated. Compiling Polars with optimizations requires substantial memory (often 8–16+ GB of RAM) and extensive CPU time.
+   - Standard GitHub Actions hosted Linux runners provide only 7 GB of RAM. Concurrently compiling Polars alongside all other crates under cross-compilation easily triggers the Linux OOM-killer (`signal: 9, SIGKILL`) or exceeds GitHub's job execution limits.
+
+3. **C/C++ Native Dependencies & Toolchain Fragility**:
+   - Commands such as `readstat` (wrapping C libraries for SAS/SPSS/Stata), `to` (format conversions via `csvs_convert` and `spreadsheet-ods`), and `geocode` (bundling spatial indexing trees) rely on native C/C++ compilation via `build.rs`.
+   - Cross-compiling these diverse C/C++ dependencies for static Musl across both AMD64 and ARM64 in automated matrix builds requires complex, fragile cross-compilation toolchains (`cross` / `musl-tools`) that are prone to CI breakages.
+
+4. **Allocator Incompatibilities on ARM64 Musl**:
+   - `tikv-jemallocator` (the high-performance memory allocator utilized by QSV on macOS and x86_64 Linux) does not build cleanly with the native ARM64 Musl toolchain on standard CI runners, forcing upstream Musl artifacts to omit `jemalloc` and feature-gated bundles (`qsvdp`, `qsvmcp`).
+
+To ensure CI builds complete reliably within runner limits, upstream opted for a minimal feature set on Linux prebuilts, recommending that users who need the full suite compile natively from source.
+
+---
 
 ### The `dartfx/qsv` Solution
 
-`dartfx/qsv` bridges this gap by compiling QSV from source in a dedicated multi-platform BuildKit environment with static Musl linking and native JIT cache resolution (`-C link-arg=-lgcc`).
+`dartfx/qsv` does the heavy lifting so you don't have to compile from source on every deployment:
 
-* **Statically Linked Binary**: Completely self-contained with zero dynamic library dependencies. Runs on any Linux distribution (Alpine, Debian, Ubuntu, CentOS, Amazon Linux) or directly inside a scratch container.
-* **All 78 Headless/Server Commands**: Provides full analytical, SQL, scripting, and conversion power across both **AMD64** (x86_64) and **ARM64** (Apple Silicon, AWS Graviton).
+* **Dedicated Native/Emulated BuildKit Environment**: Built in a dedicated Alpine Musl environment with full C/C++ toolchains (`gcc`, `g++`, `musl-dev`, `libgcc`) and native linker flags (`-C link-arg=-lgcc`).
+* **Tuned Compiler Profiles**: Configured with optimized codegen units and persistent BuildKit cache mounts (`/usr/local/cargo/registry` and `/build/qsv/target`) to successfully compile Polars and all extensions without memory exhaustion.
+* **100% Statically Linked**: Completely self-contained with zero dynamic `.so` dependencies. The resulting binary runs natively on **any** Linux distribution (Alpine, Debian, Ubuntu, RHEL, CentOS, Amazon Linux) or directly inside a `scratch` container.
+* **All 78 Headless/Server Commands**: Delivers the complete QSV toolkit across both **AMD64** (x86_64) and **ARM64** (Apple Silicon, AWS Graviton) architectures.
 
 ---
 
 ## Feature Matrix: Included vs. Excluded Features
 
-### 1. Included Features
+### 1. Included Features (Full Analytical Suite)
 
 `dartfx/qsv` enables all high-performance analytical, transformation, and server features:
 
@@ -51,9 +80,9 @@ As a result, prebuilt Linux binaries on GitHub often lack crucial commands such 
 
 ---
 
-### 2. Excluded Features & Rationale
+### 2. Excluded Features & Technical Rationale
 
-Certain upstream features are intentionally excluded to optimize the image for headless container environments and minimize attack surface:
+The few upstream features excluded from this image are omitted intentionally to preserve container immutability, maintain a lean image footprint, and avoid GUI dependencies:
 
 | Feature Flag | Excluded Commands / Crates | Why Excluded from Docker |
 | :--- | :--- | :--- |
