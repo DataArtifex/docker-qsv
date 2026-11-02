@@ -4,7 +4,7 @@
 [![Docker Pulls](https://img.shields.io/docker/pulls/dartfx/qsv?logo=docker)](https://hub.docker.com/r/dartfx/qsv)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
-A high-performance, multi-architecture (`linux/amd64` and `linux/arm64`) Docker distribution of the [QSV tabular data-wrangling toolkit](https://github.com/dathere/qsv) bundling the **full headless feature set**.
+A high-performance, multi-architecture (`linux/amd64` and `linux/arm64`) Docker distribution of the [QSV tabular data-wrangling toolkit](https://github.com/dathere/qsv) bundling the **full headless feature set**. This image serves as the foundational binary provider across the entire **Data Artifex Docker ecosystem**.
 
 ---
 
@@ -52,6 +52,17 @@ To ensure CI builds complete reliably within runner limits, upstream opted for a
 * **Tuned Compiler Profiles**: Configured with optimized codegen units and persistent BuildKit cache mounts (`/usr/local/cargo/registry` and `/build/qsv/target`) to successfully compile Polars and all extensions without memory exhaustion.
 * **100% Statically Linked**: Completely self-contained with zero dynamic `.so` dependencies. The resulting binary runs natively on **any** Linux distribution (Alpine, Debian, Ubuntu, RHEL, CentOS, Amazon Linux) or directly inside a `scratch` container.
 * **All 78 Headless/Server Commands**: Delivers the complete QSV toolkit across both **AMD64** (x86_64) and **ARM64** (Apple Silicon, AWS Graviton) architectures.
+
+---
+
+## Role in the Data Artifex Container Ecosystem
+
+`dartfx/qsv` serves as the foundational binary provider across the entire **Data Artifex** Docker catalog. By compiling and publishing this standalone multi-arch static binary image first, all downstream Data Artifex containers import a guaranteed identical, 100% feature-complete QSV distribution via multi-stage builds:
+
+* **[`dartfx/base`](https://hub.docker.com/r/dartfx/base)**: Copies `/usr/local/bin/qsv` directly from `dartfx/qsv`, combining QSV with Python 3.14, system utilities (`curl`, `jq`), and the core Data Artifex toolkits (`ckan-toolkit`, `dataverse-toolkit`, `ddi-toolkit`, `rdf-toolkit`, `qsv-toolkit`).
+* **[`dartfx/api-base`](https://hub.docker.com/r/dartfx/api-base)**: Extends `dartfx/base` to provide high-performance FastAPI/Uvicorn microservices with access to QSV's vectorized Polars query engine.
+* **[`dartfx/n8n`](https://hub.docker.com/r/dartfx/n8n)**: Embeds the static QSV binary alongside the `@dartfx/n8n-nodes-qsv` extension into the official n8n workflow automation platform.
+* **[`dartfx/n8n-runners`](https://hub.docker.com/r/dartfx/n8n-runners)**: Built on `dartfx/base`, allowing external task execution nodes to run QSV commands and Python scripts within isolated worker tasks.
 
 ---
 
