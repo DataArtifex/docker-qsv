@@ -4,6 +4,8 @@
 [![Docker Pulls](https://img.shields.io/docker/pulls/dartfx/qsv?logo=docker)](https://hub.docker.com/r/dartfx/qsv)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
+Public Docker Repository: [**hub.docker.com/r/dartfx/qsv**](https://hub.docker.com/r/dartfx/qsv)
+
 A high-performance, multi-architecture (`linux/amd64` and `linux/arm64`) Docker distribution of the [QSV tabular data-wrangling toolkit](https://github.com/dathere/qsv) bundling the **full headless feature set**. This image serves as the foundational binary provider across the entire **Data Artifex Docker ecosystem**.
 
 ---
@@ -151,5 +153,6 @@ ENTRYPOINT ["/usr/local/bin/qsv"]
 ## Contact & Maintenance
 
 Maintained by **Data Artifex**  
-Support: [support@dataartifex.org](mailto:support@dataartifex.org)  
-GitHub: [https://github.com/dataartifex](https://github.com/dataartifex)
+Docker Hub: [https://hub.docker.com/r/dartfx/qsv](https://hub.docker.com/r/dartfx/qsv)  
+GitHub: [https://github.com/DataArtifex/docker-qsv](https://github.com/DataArtifex/docker-qsv)  
+Support: [support@dataartifex.org](mailto:support@dataartifex.org)
