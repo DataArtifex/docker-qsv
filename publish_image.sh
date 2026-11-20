@@ -89,8 +89,25 @@ if [ -z "$QSV_VERSION" ]; then
   fi
 fi
 
-EXTRA_BUILD_ARGS=(--build-arg "QSV_VERSION=${QSV_VERSION}")
-echo "Targeting QSV Version: ${QSV_VERSION}"
+# Auto-detect minimum Rust version (MSRV) for target QSV version
+RUST_VERSION="${RUST_VERSION:-}"
+if [ -z "$RUST_VERSION" ]; then
+  LOCAL_CARGO_TOML="${HOME}/git-hub/qsv/Cargo.toml"
+  if [ -f "$LOCAL_CARGO_TOML" ] && grep -q "version.*=.*\"${QSV_VERSION}\"" "$LOCAL_CARGO_TOML" 2>/dev/null; then
+    MSRV=$(sed -n 's/^[[:space:]]*rust-version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$LOCAL_CARGO_TOML" | head -n1)
+  else
+    MSRV=$(curl -fsSL "https://raw.githubusercontent.com/dathere/qsv/${QSV_VERSION}/Cargo.toml" 2>/dev/null | sed -n 's/^[[:space:]]*rust-version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' | head -n1 || true)
+  fi
+  if [ -n "$MSRV" ]; then
+    RUST_VERSION="${MSRV}-alpine"
+    echo "Auto-detected QSV MSRV from Cargo.toml: Rust ${MSRV} (target base image: rust:${RUST_VERSION})"
+  else
+    RUST_VERSION="alpine"
+  fi
+fi
+
+EXTRA_BUILD_ARGS=(--build-arg "QSV_VERSION=${QSV_VERSION}" --build-arg "RUST_VERSION=${RUST_VERSION}")
+echo "Targeting QSV Version: ${QSV_VERSION} (Rust base: rust:${RUST_VERSION})"
 
 # 1. Build local native image for verification
 if [ "$SKIP_VERIFICATION" = false ]; then
