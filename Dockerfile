@@ -22,6 +22,7 @@ ARG QSV_VERSION="29.0.0"
 # --- Stage 1: Build full multi-arch QSV from source ---
 FROM rust:${RUST_VERSION} AS builder
 
+ARG TARGETARCH
 ARG QSV_VERSION
 ENV QSV_VERSION=${QSV_VERSION}
 
@@ -67,9 +68,10 @@ ENV RUSTFLAGS="-C link-arg=-lgcc" \
     CARGO_PROFILE_RELEASE_LUAU_LTO="off" \
     CARGO_PROFILE_RELEASE_LUAU_CODEGEN_UNITS="16"
 
-# Compile full-featured QSV using release-luau profile with BuildKit cache mounts
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    --mount=type=cache,target=/build/qsv/target \
+# Compile full-featured QSV using release-luau profile with architecture-isolated BuildKit cache mounts
+RUN --mount=type=cache,id=cargo-registry-${TARGETARCH:-native},target=/usr/local/cargo/registry \
+    --mount=type=cache,id=cargo-git-${TARGETARCH:-native},target=/usr/local/cargo/git \
+    --mount=type=cache,id=cargo-target-${TARGETARCH:-native},target=/build/qsv/target \
     cargo build --profile release-luau --locked --bin qsv \
     --no-default-features \
     --features feature_capable,apply,fetch,foreach,geocode,get,luau,mcp,polars,profile,readstat,synthesize,to,viz \
