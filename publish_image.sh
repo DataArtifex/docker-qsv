@@ -88,6 +88,7 @@ if [ -z "$QSV_VERSION" ]; then
     echo "Fetched latest official QSV release from GitHub: ${QSV_VERSION}"
   fi
 fi
+export EXPECTED_QSV_VERSION="${EXPECTED_QSV_VERSION:-${QSV_VERSION}}"
 
 # Auto-detect minimum Rust version (MSRV) for target QSV version
 RUST_VERSION="${RUST_VERSION:-}"

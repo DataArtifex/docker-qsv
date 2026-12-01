@@ -8,7 +8,12 @@ echo "=== Verifying Docker Image: ${IMAGE_NAME} ==="
 # 1. Check version string
 echo -n "Checking qsv binary execution... "
 VERSION_OUTPUT=$(docker run --rm "${IMAGE_NAME}" --version)
-echo "OK (${VERSION_OUTPUT})"
+ACTUAL_QSV_VER=$(echo "${VERSION_OUTPUT}" | awk '{print $2}' | cut -d'-' -f1 | sed 's/^v//')
+echo "OK (v${ACTUAL_QSV_VER} — ${VERSION_OUTPUT})"
+if [ -n "${EXPECTED_QSV_VERSION:-}" ] && [ "${ACTUAL_QSV_VER}" != "${EXPECTED_QSV_VERSION#v}" ]; then
+  echo "FAILED: Expected qsv v${EXPECTED_QSV_VERSION#v}, but found v${ACTUAL_QSV_VER} in ${IMAGE_NAME}!"
+  exit 1
+fi
 
 # 2. Check installed commands count
 echo -n "Checking command palette... "
