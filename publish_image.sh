@@ -107,17 +107,138 @@ if [ -z "$RUST_VERSION" ]; then
 fi
 
 EXTRA_BUILD_ARGS=(--build-arg "QSV_VERSION=${QSV_VERSION}" --build-arg "RUST_VERSION=${RUST_VERSION}")
-echo "Targeting QSV Version: ${QSV_VERSION} (Rust base: rust:${RUST_VERSION})"
 
-# 1. Build local native image for verification
-if [ "$SKIP_VERIFICATION" = false ]; then
-  if [ "$REBUILD" = true ] || ! docker image inspect "${LOCAL_IMAGE}" >/dev/null 2>&1; then
-    echo "=== Rebuilding the local image for verification (native host platform) ==="
-    docker build --pull --no-cache "${EXTRA_BUILD_ARGS[@]}" -t "${LOCAL_IMAGE}" .
+# Helper: portable SHA-256
+calc_sha256() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum | awk '{print $1}'
   else
-    echo "=== Ensuring the local image is built for verification (native host platform) ==="
-    docker build --pull "${EXTRA_BUILD_ARGS[@]}" -t "${LOCAL_IMAGE}" .
+    shasum -a 256 | awk '{print $1}'
   fi
+}
+
+# Helper: select unified BuildKit builder (shares cache across local --load and multi-arch --push)
+select_buildx_builder() {
+  if docker info --format '{{.DriverStatus}}' 2>/dev/null | grep -q 'containerd.snapshotter'; then
+    BUILDX_BUILDER=$(docker context show 2>/dev/null || echo "default")
+  else
+    BUILDX_BUILDER="multi-builder"
+    if ! docker buildx inspect "$BUILDX_BUILDER" >/dev/null 2>&1; then
+      echo "Creating a new buildx builder '${BUILDX_BUILDER}' for multi-platform support..."
+      docker buildx create --name "$BUILDX_BUILDER" --use >/dev/null 2>&1 || true
+    fi
+    docker buildx inspect "$BUILDX_BUILDER" --bootstrap >/dev/null 2>&1 || true
+  fi
+}
+
+# Helper: verify remote image covers all requested platforms and matches BUILD_FINGERPRINT
+can_promote_image() {
+  local src_image="$1"
+  local expected_fp="$2"
+  local platforms_csv="$3"
+
+  if [ -z "$expected_fp" ] || ! command -v jq >/dev/null 2>&1; then
+    return 1
+  fi
+
+  local inspect_json
+  inspect_json=$(docker buildx imagetools inspect "$src_image" --format '{{json .Image}}' 2>/dev/null || true)
+  if [ -z "$inspect_json" ]; then
+    return 1
+  fi
+
+  local plat
+  IFS=',' read -ra PLATS <<< "$platforms_csv"
+  for plat in "${PLATS[@]}"; do
+    local remote_fp
+    remote_fp=$(echo "$inspect_json" | jq -r --arg p "$plat" '
+      (.[$p].config.Labels["org.dartfx.build.fingerprint"] //
+      (if ((.os // "") + "/" + (.architecture // "")) == $p then .config.Labels["org.dartfx.build.fingerprint"] else empty end)) // empty
+    ' 2>/dev/null || true)
+    if [ "$remote_fp" != "$expected_fp" ]; then
+      return 1
+    fi
+  done
+  return 0
+}
+
+# Compute deterministic build fingerprint from Dockerfile + QSV_VERSION + RUST_VERSION
+DOCKERFILE_SHA=$(calc_sha256 < Dockerfile)
+BUILD_FINGERPRINT=$(printf "qsv:%s|rust:%s|dockerfile:%s" "${QSV_VERSION}" "${RUST_VERSION}" "${DOCKERFILE_SHA}" | calc_sha256)
+EXTRA_BUILD_ARGS+=(--build-arg "BUILD_FINGERPRINT=${BUILD_FINGERPRINT}")
+
+echo "Targeting QSV Version: ${QSV_VERSION} (Rust base: rust:${RUST_VERSION})"
+echo "Build Fingerprint:     ${BUILD_FINGERPRINT:0:16}"
+
+# Determine tags to push
+if [ "$STAGING" = true ]; then
+  TAGS=("staging" "${QSV_VERSION}-staging")
+else
+  TAGS=("latest" "${QSV_VERSION}")
+fi
+if [ -n "$CUSTOM_TAG" ]; then
+  TAGS+=("$CUSTOM_TAG")
+fi
+
+if [ "$REGISTRY" = "docker.io" ]; then
+  REMOTE_PREFIX="${NAMESPACE}/${IMAGE_NAME}"
+else
+  REMOTE_PREFIX="${REGISTRY}/${NAMESPACE}/${IMAGE_NAME}"
+fi
+
+BUILDX_TAGS=()
+for tag in "${TAGS[@]}"; do
+  BUILDX_TAGS+=("-t" "${REMOTE_PREFIX}:${tag}")
+done
+
+# 0. Instant Registry Promotion / Idempotency Check (when not forcing --rebuild/--no-cache)
+if [ "$REBUILD" = false ]; then
+  PROMOTE_CANDIDATES=()
+  if [ "$STAGING" = true ]; then
+    PROMOTE_CANDIDATES=("${REMOTE_PREFIX}:${QSV_VERSION}-staging")
+  else
+    PROMOTE_CANDIDATES=("${REMOTE_PREFIX}:${QSV_VERSION}" "${REMOTE_PREFIX}:${QSV_VERSION}-staging")
+  fi
+
+  for candidate in "${PROMOTE_CANDIDATES[@]}"; do
+    if can_promote_image "$candidate" "$BUILD_FINGERPRINT" "$PLATFORM"; then
+      echo "=== Instant Registry Promotion: ${candidate} matches build fingerprint (${BUILD_FINGERPRINT:0:16}) ==="
+      for tag in "${TAGS[@]}"; do
+        echo "Target remote tag: ${REMOTE_PREFIX}:${tag}"
+      done
+      docker buildx imagetools create "${BUILDX_TAGS[@]}" "$candidate"
+
+      if [ "$SKIP_VERIFICATION" = false ]; then
+        PRIMARY_TAG="${TAGS[0]}"
+        echo "=== Verifying promoted image locally (${REMOTE_PREFIX}:${PRIMARY_TAG}) ==="
+        docker pull "${REMOTE_PREFIX}:${PRIMARY_TAG}" >/dev/null
+        docker tag "${REMOTE_PREFIX}:${PRIMARY_TAG}" "${LOCAL_IMAGE}"
+        if [ -f "./verify_image.sh" ]; then
+          ./verify_image.sh "${LOCAL_IMAGE}"
+        else
+          echo "Warning: verify_image.sh not found. Skipping verification."
+        fi
+      fi
+
+      echo "=== Successfully promoted all tags (zero recompilation)! ==="
+      exit 0
+    fi
+  done
+fi
+
+select_buildx_builder
+echo "Using BuildKit builder: ${BUILDX_BUILDER}"
+
+# 1. Build local native image for verification (using the same unified builder to warm cache)
+if [ "$SKIP_VERIFICATION" = false ]; then
+  LOCAL_BUILD_FLAGS=(--builder "${BUILDX_BUILDER}" --pull --load "${EXTRA_BUILD_ARGS[@]}" -t "${LOCAL_IMAGE}")
+  if [ "$REBUILD" = true ]; then
+    echo "=== Rebuilding the local image for verification (native host platform, --no-cache) ==="
+    LOCAL_BUILD_FLAGS+=(--no-cache)
+  else
+    echo "=== Ensuring the local image is built for verification (native host platform, cached) ==="
+  fi
+  docker buildx build "${LOCAL_BUILD_FLAGS[@]}" .
 
   # 2. Verify image first
   echo "=== Step 1: Verifying the image locally ==="
@@ -131,16 +252,6 @@ else
   echo "=== Skipping local verification ==="
 fi
 
-# Determine tags to push
-if [ "$STAGING" = true ]; then
-  TAGS=("staging" "${QSV_VERSION}-staging")
-else
-  TAGS=("latest" "${QSV_VERSION}")
-fi
-if [ -n "$CUSTOM_TAG" ]; then
-  TAGS+=("$CUSTOM_TAG")
-fi
-
 # 3. Target Registry Information
 echo "=== Step 2: Target Registry Information ==="
 echo "Preparing to push to registry: ${REGISTRY}/${NAMESPACE}"
@@ -150,34 +261,16 @@ echo ""
 
 # 4. Build and push multi-platform images using buildx
 echo "=== Step 3: Building and pushing multi-platform images ==="
-BUILDX_TAGS=()
 for tag in "${TAGS[@]}"; do
-  if [ "$REGISTRY" = "docker.io" ]; then
-    REMOTE_IMAGE="${NAMESPACE}/${IMAGE_NAME}:${tag}"
-  else
-    REMOTE_IMAGE="${REGISTRY}/${NAMESPACE}/${IMAGE_NAME}:${tag}"
-  fi
-  BUILDX_TAGS+=("-t" "${REMOTE_IMAGE}")
-  echo "Target remote tag: ${REMOTE_IMAGE}"
+  echo "Target remote tag: ${REMOTE_PREFIX}:${tag}"
 done
 
 echo "Building and pushing for platform(s): ${PLATFORM}..."
 
-# Setup builder if building for multiple platforms
-if [[ "$PLATFORM" == *","* ]]; then
-  if ! docker buildx inspect multi-builder >/dev/null 2>&1; then
-    echo "Creating a new buildx builder 'multi-builder' for multi-platform support..."
-    docker buildx create --name multi-builder --use >/dev/null 2>&1 || true
-  else
-    docker buildx use multi-builder >/dev/null 2>&1 || true
-  fi
-  docker buildx inspect --bootstrap >/dev/null 2>&1 || true
-fi
-
+MULTI_BUILD_FLAGS=(--builder "${BUILDX_BUILDER}" --platform "${PLATFORM}" "${EXTRA_BUILD_ARGS[@]}" --pull "${BUILDX_TAGS[@]}" --push)
 if [ "$REBUILD" = true ]; then
-  docker buildx build --platform "${PLATFORM}" "${EXTRA_BUILD_ARGS[@]}" --pull --no-cache "${BUILDX_TAGS[@]}" --push .
-else
-  docker buildx build --platform "${PLATFORM}" "${EXTRA_BUILD_ARGS[@]}" --pull "${BUILDX_TAGS[@]}" --push .
+  MULTI_BUILD_FLAGS+=(--no-cache)
 fi
+docker buildx build "${MULTI_BUILD_FLAGS[@]}" .
 
 echo "=== Successfully published all tags! ==="

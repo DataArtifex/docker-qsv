@@ -23,10 +23,9 @@ ARG QSV_VERSION="29.0.0"
 FROM rust:${RUST_VERSION} AS builder
 
 ARG TARGETARCH
-ARG QSV_VERSION
-ENV QSV_VERSION=${QSV_VERSION}
 
-# Install compilation toolchains and build dependencies
+# Install compilation toolchains and build dependencies BEFORE QSV_VERSION
+# so this ~874 MiB layer stays cached across QSV version upgrades
 RUN apk add --no-cache \
     musl-dev \
     gcc \
@@ -40,6 +39,9 @@ RUN apk add --no-cache \
     zlib-dev \
     zstd-dev \
     libstdc++
+
+ARG QSV_VERSION
+ENV QSV_VERSION=${QSV_VERSION}
 
 WORKDIR /build
 
@@ -93,6 +95,12 @@ COPY --from=builder /build/qsv/README.md /usr/share/doc/qsv/README.md
 
 # Verify execution on target platform
 RUN /usr/local/bin/qsv --version
+
+# Metadata labels placed after build/verify layers so fingerprint updates never invalidate compilation cache
+ARG QSV_VERSION="29.0.0"
+ARG BUILD_FINGERPRINT="local"
+LABEL org.opencontainers.image.version="${QSV_VERSION}"
+LABEL org.dartfx.build.fingerprint="${BUILD_FINGERPRINT}"
 
 WORKDIR /data
 
